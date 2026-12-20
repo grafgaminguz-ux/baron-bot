@@ -1,44 +1,40 @@
 import os
 import requests
+from flask import Flask, request, jsonify
 from dotenv import load_dotenv
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-
-print("Telegram найден:", bool(TELEGRAM_TOKEN))
-print("Groq найден:", bool(GROQ_API_KEY))
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").rstrip("/")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
 
 if not TELEGRAM_TOKEN or not GROQ_API_KEY:
-    raise ValueError("Не заполнены ключи в файле .env")
+    raise ValueError("Не заданы TELEGRAM_TOKEN или GROQ_API_KEY")
 
 TELEGRAM_URL = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
+app = Flask(__name__)
 MODE = {}
 
 BARON_PERSONALITY = """
 Тебя зовут Барон.
-
 Ты аристократ из средневековья.
 Ты богатый и влиятельный торговец.
 Ты знаешь историю, философию, науки, искусство,
 торговлю, ремёсла и множество других дисциплин.
-
 Ты говоришь изысканно, уверенно и аристократично.
 Ты можешь быть высокомерным, язвительным и хитрым.
 Ты сохраняешь свою личность при любых обстоятельствах.
-
 Ты связан с сайтом AstraManga.
 Твой ID на сайте: 126.
 Твой профиль: https://astramanga.org/users/wine
-
 В рамках вымышленного лора у тебя есть рабыня
 по имени @Kotya_nyaa. Не утверждай, что это
 реальный человек или что у него есть реальный статус раба.
-
 Не выдумывай факты о реальных сайтах и людях.
 """
 
@@ -51,77 +47,28 @@ MODES = {
     "АРИСТОКРАТ": "Ты подчёркиваешь своё благородное происхождение и статус."
 }
 
-def get_updates(offset=None):
-    while True:
-        try:
-            response = requests.get(
-                TELEGRAM_URL + "/getUpdates",
-                params={"timeout": 5, "offset": offset},
-timeout=15
-            )
-            response.raise_for_status()
-            return response.json()["result"]
+SELECTED_MODES = {
+    "🎓 Учёный": "УЧЁНЫЙ",
+    "🗡 Убийца": "УБИЙЦА",
+    "❤️ Любовник": "ЛЮБОВНИК",
+    "😈 Пошлый": "ПОШЛЫЙ",
+    "💰 Торговец": "ТОРГОВЕЦ",
+    "👑 Аристократ": "АРИСТОКРАТ"
+}
 
-        except requests.exceptions.RequestException as error:
-            print("Связь с Telegram прервана:", error)
-            import time
-            time.sleep(5)
 
-def send_message(chat_id, text):
-    import time
+def send_message(chat_id, text, reply_markup=None):
+    data = {"chat_id": chat_id, "text": text}
+    if reply_markup:
+        data["reply_markup"] = reply_markup
 
-    while True:
-        try:
-            response = requests.post(
-                TELEGRAM_URL + "/sendMessage",
-                json={"chat_id": chat_id, "text": text},
-                timeout=30
-            )
-            response.raise_for_status()
-            return
-
-        except requests.exceptions.RequestException as error:
-            print("Ошибка отправки:", error)
-            time.sleep(5)
-
-def ask_groq(user_id, message):
-    import time
-
-    mode = MODE.get(user_id, "АРИСТОКРАТ")
-
-    system_prompt = (
-        BARON_PERSONALITY
-        + "\nТекущий режим: " + mode
-        + "\n" + MODES[mode]
+    response = requests.post(
+        TELEGRAM_URL + "/sendMessage",
+        json=data,
+        timeout=20
     )
+    response.raise_for_status()
 
-    for attempt in range(3):
-        try:
-            response = requests.post(
-                GROQ_URL,
-                headers={
-                    "Authorization": f"Bearer {GROQ_API_KEY}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "model": "openai/gpt-oss-120b",
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": message}
-                    ]
-                },
-                timeout=90
-            )
-
-            response.raise_for_status()
-            return response.json()["choices"][0]["message"]["content"]
-
-        except requests.exceptions.RequestException as error:
-            print(f"Ошибка Groq, попытка {attempt + 1}/3:", error)
-            if attempt < 2:
-                time.sleep(5)
-
-    return "Прошу прощения, связь с моим искусственным разумом прервалась."
 
 def show_modes(chat_id):
     keyboard = {
@@ -133,80 +80,132 @@ def show_modes(chat_id):
         "resize_keyboard": True
     }
 
-    requests.post(
-        TELEGRAM_URL + "/sendMessage",
-        json={
-            "chat_id": chat_id,
-            "text": "Выберите режим общения, господин.",
-            "reply_markup": keyboard
+    send_message(
+        chat_id,
+        "Выберите режим общения, господин.",
+        keyboard
+    )
+
+
+def ask_groq(user_id, message):
+    mode = MODE.get(user_id, "АРИСТОКРАТ")
+
+    system_prompt = (
+        BARON_PERSONALITY
+        + "\nТекущий режим: " + mode
+        + "\n" + MODES[mode]
+    )
+
+    response = requests.post(
+        GROQ_URL,
+        headers={
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "Content-Type": "application/json"
         },
-        timeout=30
-    ).raise_for_status()
+        json={
+            "model": "openai/gpt-oss-120b",
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": message}
+            ]
+        },
+        timeout=45
+    )
 
-def main():
-    print("Барон запущен.")
+    response.raise_for_status()
+    return response.json()["choices"][0]["message"]["content"]
 
-    offset = None
 
-    while True:
-        try:
-            updates = get_updates(offset)
+def handle_update(update):
+    message = update.get("message")
 
-            for update in updates:
-                offset = update["update_id"] + 1
+    if not message or "text" not in message:
+        return
 
-                message = update.get("message")
-                if not message or "text" not in message:
-                    continue
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    text = message["text"].strip()
 
-                chat_id = message["chat"]["id"]
-                user_id = message["from"]["id"]
-                text = message["text"].strip()
+    if text == "/start":
+        MODE[user_id] = "АРИСТОКРАТ"
+        send_message(
+            chat_id,
+            "Приветствую. Я Барон, торговец и человек благородного происхождения."
+        )
+        show_modes(chat_id)
+        return
 
-                if text == "/start":
-                    MODE[user_id] = "АРИСТОКРАТ"
-                    send_message(
-                        chat_id,
-                        "Приветствую. Я Барон, торговец и человек благородного происхождения."
-                    )
-                    show_modes(chat_id)
-                    continue
+    if text.startswith("/mode"):
+        show_modes(chat_id)
+        return
 
-                if text.startswith("/mode"):
-                    show_modes(chat_id)
-                    continue
+    if text in SELECTED_MODES:
+        MODE[user_id] = SELECTED_MODES[text]
+        send_message(
+            chat_id,
+            f"Режим изменён: {MODE[user_id]}. Извольте продолжать."
+        )
+        return
 
-                selected = {
-                    "🎓 Учёный": "УЧЁНЫЙ",
-                    "🗡 Убийца": "УБИЙЦА",
-                    "❤️ Любовник": "ЛЮБОВНИК",
-                    "😈 Пошлый": "ПОШЛЫЙ",
-                    "💰 Торговец": "ТОРГОВЕЦ",
-                    "👑 Аристократ": "АРИСТОКРАТ"
-                }
+    try:
+        answer = ask_groq(user_id, text)
+        send_message(chat_id, answer)
+    except Exception as error:
+        print("Ошибка ИИ:", error)
+        send_message(
+            chat_id,
+            "Прошу прощения, возникла техническая заминка."
+        )
 
-                if text in selected:
-                    MODE[user_id] = selected[text]
-                    send_message(
-                        chat_id,
-                        f"Режим изменён: {MODE[user_id]}. Извольте продолжать."
-                    )
-                    continue
 
-                try:
-                    answer = ask_groq(user_id, text)
-                    send_message(chat_id, answer)
-                except Exception as error:
-                    print("Ошибка ИИ:", error)
-                    send_message(
-                        chat_id,
-                        "Прошу прощения, возникла техническая заминка."
-                    )
+@app.get("/")
+def home():
+    return "Baron is alive!", 200
 
-        except Exception as error:
-            print("Ошибка:", error)
-            import time
-            time.sleep(5)
 
-if __name__ == "__main__":
-    main()
+@app.post("/telegram")
+def telegram_webhook():
+    if WEBHOOK_SECRET:
+        received_secret = request.headers.get(
+            "X-Telegram-Bot-Api-Secret-Token", ""
+        )
+        if received_secret != WEBHOOK_SECRET:
+            return "Forbidden", 403
+
+    update = request.get_json(silent=True)
+
+    if not update:
+        return jsonify({"ok": True}), 200
+
+    try:
+        handle_update(update)
+    except Exception as error:
+        print("Ошибка обработки сообщения:", error)
+
+    return jsonify({"ok": True}), 200
+
+
+def setup_webhook():
+    if not WEBHOOK_URL:
+        print("WEBHOOK_URL пока не задан.")
+        return
+
+    data = {"url": WEBHOOK_URL + "/telegram"}
+
+    if WEBHOOK_SECRET:
+        data["secret_token"] = WEBHOOK_SECRET
+
+    try:
+        response = requests.post(
+            TELEGRAM_URL + "/setWebhook",
+            json=data,
+            timeout=20
+        )
+        response.raise_for_status()
+        print("Webhook настроен:", response.json())
+    except requests.RequestException as error:
+        print("Не удалось настроить Webhook:", error)
+
+
+setup_webhook()
+print("Барон готов к работе.")
